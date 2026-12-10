@@ -122,10 +122,3 @@ python -m unittest discover -s tests -v
 python evaluate_vectors.py --top-k 10
 python evaluate_rag.py
 ```
-
-## Démonstration
-
-1. Vérifier l’index avec `GET /stats`.
-2. Rechercher une disposition avec `POST /search`.
-3. Poser une question sur l’entraînement des œuvres, puis ouvrir les passages cités.
-4. Afficher l’historique d’une conversation et l’onglet **Analyse** dans Streamlit.
