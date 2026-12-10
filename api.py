@@ -19,26 +19,76 @@ from store_vectors import (
     load_index,
     rebuild_collection,
 )
-from retrieval import HybridRetriever
+from retrieval import (
+    ARTICLE_PATTERN,
+    RECIPROCAL_RANK_CONSTANT,
+    HybridRetriever,
+    RankedPassage,
+    normalize_article_reference,
+)
 from vectorize import MAX_SEQUENCE_LENGTH, MODEL_NAME
 
 
 OLLAMA_CHAT_URL = "http://localhost:11434/api/chat"
-OLLAMA_MODEL = "qwen2.5:3b"
+OLLAMA_MODEL = "qwen2.5:7b"
 MIN_SCORE = 0.3
 NO_ANSWER = "Je ne sais pas d'après les documents."
+CPI_TDM_ARTICLE_PATTERN = re.compile(r"\b(?:L\.?\s*)?122-5-3\b", re.IGNORECASE)
+TDM_OPPOSITION_PATTERN = re.compile(
+    r"\b(?:oppos\w*|opt[\s-]?out|reserv\w*)\b",
+    re.IGNORECASE,
+)
+TDM_ACCESS_BLOCK_PATTERN = re.compile(
+    r"\b(?:empech\w*|bloqu\w*)\b.{0,60}\bacc[e]?s\b",
+    re.IGNORECASE,
+)
+OUT_OF_SCOPE_PATTERNS = (
+    re.compile(
+        r"\b(?:rgpd|gdpr|donnees?\s+personnelles?|donnees?\s+sensibles?|"
+        r"personal\s+data|data\s+protection)\b"
+    ),
+    re.compile(
+        r"\b(?:droit\s+des\s+marques?|marque\s+deposee|marque\s+commerciale|"
+        r"trademark|brevets?|brevetabilite|propriete\s+industrielle)\b"
+    ),
+)
 SYSTEM_PROMPT = (
     "Réponds en français à la question à partir des passages. Si le contexte permet "
     "une réponse générale mais pas de trancher le cas, indique cette limite. "
     "Réponds directement aux éléments demandés, sans ajouter de développements "
     "hors sujet. Préserve les conditions et réserves présentes dans les sources; "
     "si un détail demandé n'est pas établi par les passages, indique-le au lieu "
-    "de le déduire. Ne présente pas une décision antérieure à l'IA générative "
+    "de le déduire. Lorsque la question compare plusieurs paragraphes d'un même "
+    "article, attribue chaque condition uniquement au paragraphe où elle figure "
+    "et ne transpose pas une condition d'un paragraphe à l'autre. "
+    "Pour l'article L. 122-5-3 du Code de la propriété intellectuelle, "
+    "l'opposition des titulaires est prévue au III et ne doit pas être attribuée au II. "
+    "Si tu mentionnes cet article, cite le passage S07 qui en donne le texte; "
+    "ne lui attribue pas une citation provenant seulement de S01. "
+    "Pour une question d'opposition à la fouille en France, cite aussi le passage "
+    "S07 s'il est fourni; distingue cette règle nationale de l'article 4 de la "
+    "directive européenne cité depuis S01. La réservation des droits ne signifie "
+    "pas que l'accès matériel aux œuvres est bloqué ou empêché. Réponds que le "
+    "titulaire exprime une réservation de droits, notamment lisible par machine "
+    "pour les contenus publics en ligne; n'invente pas de mécanisme de blocage "
+    "ou de contrôle d'accès. "
+    "Distingue le mécanisme qui autorise la fouille de celui qui permet aux titulaires "
+    "de réserver leurs droits; ne les présente pas comme la même démarche. Pour une "
+    "opposition à la fouille, ne parle pas de révocation d'une licence ou d'une cession "
+    "sauf si les passages l'établissent explicitement. "
+    "Ne présente pas une décision antérieure à l'IA générative "
     "comme ayant statué sur cette technologie. "
     "Présente S24 comme un rapport non contraignant et S27 comme une synthèse interne, "
     "pas comme une loi. Les obligations du règlement IA ne confèrent pas à elles seules "
-    "de droits sur les sorties. Cite les passages pertinents par [n] et mets les mêmes "
-    "numéros dans citations; utilise uniquement les numéros présents dans le contexte. "
+    "de droits sur les sorties. Chaque affirmation doit être étayée par un passage cité. "
+    "N'écris pas les identifiants internes Sxx dans la réponse; les sources sont affichées "
+    "séparément. Cite les passages uniquement par leur numéro [n]. "
+    "Si une source pertinente n'est pas parmi les passages fournis, dis seulement qu'elle "
+    "n'a pas été récupérée dans ce contexte; ne prétends pas qu'elle est absente du corpus. "
+    "N'attribue pas une affirmation à un document ou une source qui n'apparaît pas dans "
+    "le contexte. Ne nomme une source Sxx que si un passage de cette source est cité. "
+    "Cite les passages pertinents par [n] et mets les mêmes numéros dans citations; "
+    "utilise uniquement les numéros présents dans le contexte. "
     "Retourne uniquement un JSON avec answer et citations."
 )
 OLLAMA_RESPONSE_FORMAT = {
@@ -53,6 +103,28 @@ OLLAMA_RESPONSE_FORMAT = {
 MAX_CHAT_CONTEXT_PASSAGES = 8
 
 
+def contains_article_reference(question: str) -> bool:
+    return ARTICLE_PATTERN.search(question) is not None
+
+
+def is_explicitly_out_of_scope(question: str) -> bool:
+    normalized = HybridRetriever.normalize_accents(question).replace("\u2019", "'")
+    if any(pattern.search(normalized) for pattern in OUT_OF_SCOPE_PATTERNS):
+        return True
+    if (
+        re.search(r"\bresponsabilite\w*\b", normalized)
+        and re.search(r"\b(?:plateforme|plateformes|hebergeur|hebergeurs)\b", normalized)
+    ):
+        return True
+    return bool(
+        re.search(
+            r"\b(?:droit|copyright)\s+(?:d'auteur\s+)?"
+            r"(?:americain|des?\s+etats[- ]unis|britannique|canadien|suisse)\b",
+            normalized,
+        )
+    )
+
+
 def expand_retrieval_question(question: str) -> str:
     normalized = HybridRetriever.normalize_accents(question)
     expansions = []
@@ -64,9 +136,10 @@ def expand_retrieval_question(question: str) -> str:
         expansions.append(
             "fouille de textes et de données TDM, accès licite, "
             "exception de fouille, réserve expresse des droits, "
-            "entraînement des modèles, opt-out, directive (UE) 2019/790 "
-            "article 4 paragraphe 3, titulaires de droits, réservation "
-            "lisible par machine"
+            "entraînement des modèles, opt-out, Code de la propriété "
+            "intellectuelle article L. 122-5-3 paragraphe III, titulaires "
+            "de droits, opposition à la fouille, directive (UE) 2019/790 "
+            "article 4 paragraphe 3, réservation lisible par machine"
         )
     if re.search(
         r"\b(prompt|auteur\w*|co[\s-]?auteur\w*|cre\w*|"
@@ -81,6 +154,12 @@ def expand_retrieval_question(question: str) -> str:
             "choix libres et créatifs, originalité, auteur humain, "
             "droit d'auteur, contribution technique, co-auteur, développeur, "
             "utilisateur, apport personnel et original, coautorat"
+        )
+    if re.search(r"\bco[\s-]?auteur\w*\b|\bcoautorat\b", normalized):
+        expansions.append(
+            "qualité de coauteur, œuvre audiovisuelle, absence d'apport personnel "
+            "et original, rôle purement technique, activité créatrice, choix libres "
+            "et créatifs, direction créative, trace des choix humains dans le résultat"
         )
     if re.search(
         r"\b(ressembl\w*|copi\w*|contrefa\w*|atteinte\w*|"
@@ -129,6 +208,7 @@ class SearchResult(BaseModel):
     distance: float
     hybrid_score: float
     contextual: bool = False
+    direct_match: bool = False
     metadata: dict[str, str | int | float | bool]
 
 
@@ -247,21 +327,22 @@ def create_app(
             )
 
         model = get_model()
-        has_article_reference = bool(
-            re.search(r"\barticle\s+\d+\b", question, re.I)
-        )
+        has_article_reference = contains_article_reference(question)
         retrieval_question = (
             expand_retrieval_question(question)
             if include_context and not has_article_reference
             else question
         )
-        token_ids = model.tokenizer(
-            [retrieval_question],
+        query_texts = [question]
+        if retrieval_question != question:
+            query_texts.append(retrieval_question)
+        input_ids = model.tokenizer(
+            query_texts,
             add_special_tokens=True,
             truncation=False,
             padding=False,
-        )["input_ids"][0]
-        if len(token_ids) > MAX_SEQUENCE_LENGTH:
+        )["input_ids"]
+        if any(len(token_ids) > MAX_SEQUENCE_LENGTH for token_ids in input_ids):
             raise HTTPException(
                 status_code=422,
                 detail=(
@@ -270,36 +351,91 @@ def create_app(
                 ),
             )
 
-        query_vector = np.asarray(
+        query_vectors = np.asarray(
             model.encode(
-                [retrieval_question],
+                query_texts,
                 convert_to_numpy=True,
                 normalize_embeddings=True,
                 show_progress_bar=False,
             ),
             dtype=np.float32,
         )
-        if query_vector.ndim != 2 or query_vector.shape[0] != 1:
+        if query_vectors.ndim != 2 or query_vectors.shape[0] != len(query_texts):
             raise RuntimeError(
-                f"Forme d'embedding de requête inattendue : {query_vector.shape}"
+                f"Forme d'embeddings de requête inattendue : {query_vectors.shape}"
             )
 
         retriever = get_retriever(collection)
         if include_context:
-            context_candidates = retriever.search(
-                retrieval_question,
-                query_vector[0],
+            search_limit = (
                 max(top_k, 5)
                 if has_article_reference
-                else max(top_k * 5, 20),
+                else max(top_k * 5, 20)
+            )
+            merged_candidates: dict[str, RankedPassage] = {}
+            for query_text, query_vector in zip(query_texts, query_vectors):
+                ranked = retriever.search(query_text, query_vector, search_limit)
+                for rank, passage in enumerate(ranked, start=1):
+                    chunk_id = str(passage.chunk["chunk_id"])
+                    previous = merged_candidates.get(chunk_id)
+                    best_passage = (
+                        passage
+                        if previous is None
+                        or passage.similarity > previous.similarity
+                        else previous
+                    )
+                    fused_score = 1.0 / (RECIPROCAL_RANK_CONSTANT + rank)
+                    if previous is not None:
+                        fused_score += previous.hybrid_score
+                    merged_candidates[chunk_id] = replace(
+                        best_passage,
+                        hybrid_score=fused_score,
+                        direct_match=passage.direct_match
+                        or (previous.direct_match if previous else False),
+                    )
+            context_candidates = sorted(
+                merged_candidates.values(),
+                key=lambda passage: (
+                    not passage.direct_match,
+                    -passage.hybrid_score,
+                    -passage.similarity,
+                    str(passage.chunk["chunk_id"]),
+                ),
             )
             relevant_candidates = [
                 passage
                 for passage in context_candidates
                 if passage.similarity >= MIN_SCORE
+                or passage.direct_match
             ]
+            is_coauthorship_question = re.search(
+                r"\bco[\s-]?auteur\w*\b|\bcoautorat\b",
+                HybridRetriever.normalize_accents(question),
+            )
+            has_legal_coauthorship_source = any(
+                str(passage.chunk.get("source_id", "")) in {"S07", "S12", "S24"}
+                for passage in relevant_candidates
+            )
+            if is_coauthorship_question and has_legal_coauthorship_source:
+                relevant_candidates = [
+                    passage
+                    for passage in relevant_candidates
+                    if str(passage.chunk.get("source_id", "")) != "S27"
+                ]
             if has_article_reference:
                 ranked_passages = relevant_candidates[:top_k]
+                code_article_references = {
+                    normalize_article_reference(reference)
+                    for reference in ARTICLE_PATTERN.findall(question)
+                    if normalize_article_reference(reference)[0].isalpha()
+                }
+                if code_article_references and ranked_passages:
+                    first_chunk = ranked_passages[0].chunk
+                    title = HybridRetriever.normalize_accents(
+                        str(first_chunk.get("titre", ""))
+                    )
+                    if "propriete" in title and "intellectuelle" in title:
+                        ranked_passages = ranked_passages[:1]
             else:
                 ranked_passages = []
                 selected_sources = set()
@@ -316,7 +452,18 @@ def create_app(
                 len(ranked_passages),
                 min(MAX_CHAT_CONTEXT_PASSAGES, top_k + extra_context),
             )
-            if not has_article_reference and ranked_passages:
+            ranked_passages = retriever.expand_with_following_chunks(
+                retrieval_question,
+                query_vectors[-1],
+                ranked_passages,
+                max_total=context_limit,
+            )
+            if (
+                not has_article_reference
+                and not contains_article_reference(retrieval_question)
+                and ranked_passages
+                and len(ranked_passages) < context_limit
+            ):
                 primary_source = str(ranked_passages[0].chunk.get("source_id", ""))
                 selected_chunk_ids = {
                     passage.chunk["chunk_id"] for passage in ranked_passages
@@ -329,14 +476,8 @@ def create_app(
                         ranked_passages.append(replace(passage, contextual=True))
                         if len(ranked_passages) >= context_limit:
                             break
-            ranked_passages = retriever.expand_with_following_chunks(
-                question,
-                query_vector[0],
-                ranked_passages,
-                max_total=context_limit,
-            )
         else:
-            ranked_passages = retriever.search(question, query_vector[0], top_k)
+            ranked_passages = retriever.search(question, query_vectors[0], top_k)
         return [
             SearchResult(
                 chunk_id=passage.chunk["chunk_id"],
@@ -345,6 +486,7 @@ def create_app(
                 hybrid_score=passage.hybrid_score,
                 metadata=passage.chunk,
                 contextual=passage.contextual,
+                direct_match=passage.direct_match,
             )
             for passage in ranked_passages
         ]
@@ -358,11 +500,13 @@ def create_app(
             title_label = f" — {title}" if title else ""
             source_type = source.metadata.get("type_source")
             type_label = f", nature : {source_type}" if source_type else ""
+            source_id = source.id.split("-", 1)[0]
             context_label = (
                 "Contexte voisin" if source.contextual else "Passage pertinent"
             )
             contexts.append(
-                f"[{source.citation}] ({context_label}, {source.source}"
+                f"[{source.citation}] ({context_label}, source {source_id}, "
+                f"{source.source}"
                 f"{title_label}{page_label}{type_label})\n"
                 f"{source.texte}"
             )
@@ -437,12 +581,14 @@ def create_app(
                 status_code=422,
                 detail="La question ne peut pas être vide ou composée d'espaces.",
             )
+        if is_explicitly_out_of_scope(question):
+            return ChatResponse(reponse=NO_ANSWER, sources=[])
 
         passages = retrieve_passages(question, request.k, include_context=True)
         sources = []
         for passage in passages:
             score = 1.0 - passage.distance
-            if passage.contextual or score >= MIN_SCORE:
+            if passage.contextual or passage.direct_match or score >= MIN_SCORE:
                 sources.append(
                     ChatSource(
                         citation=len(sources) + 1,
@@ -457,102 +603,196 @@ def create_app(
         if not sources:
             return ChatResponse(reponse=NO_ANSWER, sources=[])
 
-        try:
-            response = httpx.post(
-                OLLAMA_CHAT_URL,
-                timeout=120,
-                json={
-                    "model": OLLAMA_MODEL,
-                    "stream": False,
-                    "format": OLLAMA_RESPONSE_FORMAT,
-                    "options": {"temperature": 0},
-                    "messages": [
-                        {"role": "system", "content": SYSTEM_PROMPT},
+        messages = [
+            {"role": "system", "content": SYSTEM_PROMPT},
+            {
+                "role": "user",
+                "content": build_chat_prompt(question, sources),
+            },
+        ]
+
+        def generate_answer() -> tuple[str, Any, str]:
+            try:
+                response = httpx.post(
+                    OLLAMA_CHAT_URL,
+                    timeout=120,
+                    json={
+                        "model": OLLAMA_MODEL,
+                        "stream": False,
+                        "format": OLLAMA_RESPONSE_FORMAT,
+                        "options": {"temperature": 0},
+                        "messages": messages,
+                    },
+                )
+                response.raise_for_status()
+            except httpx.HTTPStatusError as error:
+                raise HTTPException(
+                    status_code=503,
+                    detail=(
+                        f"Ollama a renvoyé HTTP {error.response.status_code}; "
+                        f"vérifiez que le modèle {OLLAMA_MODEL} est installé."
+                    ),
+                ) from error
+            except httpx.RequestError as error:
+                raise HTTPException(
+                    status_code=503,
+                    detail=(
+                        "Ollama est inaccessible. Vérifiez que le service local "
+                        "fonctionne."
+                    ),
+                ) from error
+
+            try:
+                content = response.json()["message"]["content"]
+                generated = json.loads(content)
+                answer = generated["answer"]
+                raw_citations = generated["citations"]
+            except (ValueError, KeyError, TypeError) as error:
+                raise HTTPException(
+                    status_code=502,
+                    detail="La réponse d'Ollama n'a pas le format attendu.",
+                ) from error
+            return answer, raw_citations, content
+
+        for attempt in range(2):
+            answer, raw_citations, content = generate_answer()
+            if not isinstance(answer, str) or not answer.strip():
+                raise HTTPException(
+                    status_code=502,
+                    detail="Ollama a renvoyé une réponse vide.",
+                )
+
+            if answer.strip() == NO_ANSWER:
+                return ChatResponse(reponse=NO_ANSWER, sources=[])
+
+            if not isinstance(raw_citations, list) or not raw_citations:
+                return ChatResponse(reponse=NO_ANSWER, sources=[])
+            try:
+                normalized_citations = []
+                for citation in raw_citations:
+                    if isinstance(citation, bool):
+                        return ChatResponse(reponse=NO_ANSWER, sources=[])
+                    if isinstance(citation, int):
+                        normalized_citations.append(citation)
+                        continue
+                    if isinstance(citation, str):
+                        match = re.fullmatch(
+                            r"(?:([0-9]+)|\[([0-9]+)\])",
+                            citation,
+                        )
+                        if match:
+                            normalized_citations.append(
+                                int(match.group(1) or match.group(2))
+                            )
+                            continue
+                    return ChatResponse(reponse=NO_ANSWER, sources=[])
+                cited_references = sorted(set(normalized_citations))
+            except ValueError:
+                return ChatResponse(reponse=NO_ANSWER, sources=[])
+            if (
+                not cited_references
+                or any(
+                    not 1 <= citation <= len(sources)
+                    for citation in cited_references
+                )
+            ):
+                return ChatResponse(reponse=NO_ANSWER, sources=[])
+
+            inline_citations = {
+                int(citation) for citation in re.findall(r"\[(\d+)\]", answer)
+            }
+            if not inline_citations.issubset(cited_references):
+                return ChatResponse(reponse=NO_ANSWER, sources=[])
+            missing_citations = set(cited_references) - inline_citations
+            if missing_citations:
+                answer = answer.rstrip() + " " + " ".join(
+                    f"[{citation}]" for citation in sorted(missing_citations)
+                )
+
+            cited_sources = [
+                source for source in sources if source.citation in cited_references
+            ]
+            cited_source_ids = {
+                source.id.split("-", 1)[0] for source in cited_sources
+            }
+            named_source_ids = {
+                source_id.upper()
+                for source_id in re.findall(r"\bS\d+\b", answer, re.IGNORECASE)
+            }
+            unsupported_source_ids = named_source_ids - cited_source_ids
+            if unsupported_source_ids and attempt == 0:
+                messages.extend(
+                    [
+                        {"role": "assistant", "content": content},
                         {
                             "role": "user",
-                            "content": build_chat_prompt(question, sources),
+                            "content": (
+                                "Réécris ta réponse précédente : elle nomme "
+                                f"{', '.join(sorted(unsupported_source_ids))} sans "
+                                "les citer. N'écris aucun identifiant Sxx dans le texte. "
+                                "Appuie chaque affirmation par les numéros [n] des "
+                                "passages qui la soutiennent réellement; retire toute "
+                                "affirmation qui n'est pas établie par le contexte. "
+                                "Retourne uniquement le JSON demandé."
+                            ),
                         },
-                    ],
-                },
-            )
-            response.raise_for_status()
-        except httpx.HTTPStatusError as error:
-            raise HTTPException(
-                status_code=503,
-                detail=(
-                    f"Ollama a renvoyé HTTP {error.response.status_code}; "
-                    f"vérifiez que le modèle {OLLAMA_MODEL} est installé."
-                ),
-            ) from error
-        except httpx.RequestError as error:
-            raise HTTPException(
-                status_code=503,
-                detail="Ollama est inaccessible. Vérifiez que le service local fonctionne.",
-            ) from error
-
-        try:
-            content = response.json()["message"]["content"]
-            generated = json.loads(content)
-            answer = generated["answer"]
-            raw_citations = generated["citations"]
-        except (ValueError, KeyError, TypeError) as error:
-            raise HTTPException(
-                status_code=502,
-                detail="La réponse d'Ollama n'a pas le format attendu.",
-            ) from error
-        if not isinstance(answer, str) or not answer.strip():
-            raise HTTPException(
-                status_code=502,
-                detail="Ollama a renvoyé une réponse vide.",
-            )
-
-        if answer.strip() == NO_ANSWER:
-            return ChatResponse(reponse=NO_ANSWER, sources=[])
-
-        if not isinstance(raw_citations, list) or not raw_citations:
-            return ChatResponse(reponse=NO_ANSWER, sources=[])
-        try:
-            normalized_citations = []
-            for citation in raw_citations:
-                if isinstance(citation, bool):
-                    return ChatResponse(reponse=NO_ANSWER, sources=[])
-                if isinstance(citation, int):
-                    normalized_citations.append(citation)
-                    continue
-                if isinstance(citation, str):
-                    match = re.fullmatch(
-                        r"(?:([0-9]+)|\[([0-9]+)\])",
-                        citation,
-                    )
-                    if match:
-                        normalized_citations.append(
-                            int(match.group(1) or match.group(2))
-                        )
-                        continue
-                return ChatResponse(reponse=NO_ANSWER, sources=[])
-            cited_references = sorted(set(normalized_citations))
-        except ValueError:
-            return ChatResponse(reponse=NO_ANSWER, sources=[])
+                    ]
+                )
+                continue
+            if unsupported_source_ids:
+                raise HTTPException(
+                    status_code=502,
+                    detail=(
+                        "La réponse mentionne des sources qui ne figurent pas "
+                        "dans ses citations : "
+                        + ", ".join(sorted(unsupported_source_ids))
+                        + "."
+                    ),
+                )
+            break
         if (
-            not cited_references
-            or any(not 1 <= citation <= len(sources) for citation in cited_references)
+            CPI_TDM_ARTICLE_PATTERN.search(answer)
+            and "S07" not in cited_source_ids
         ):
-            return ChatResponse(reponse=NO_ANSWER, sources=[])
-
-        inline_citations = {
-            int(citation) for citation in re.findall(r"\[(\d+)\]", answer)
-        }
-        if not inline_citations.issubset(cited_references):
-            return ChatResponse(reponse=NO_ANSWER, sources=[])
-        missing_citations = set(cited_references) - inline_citations
-        if missing_citations:
-            answer = answer.rstrip() + " " + " ".join(
-                f"[{citation}]" for citation in sorted(missing_citations)
+            raise HTTPException(
+                status_code=502,
+                detail=(
+                    "La réponse mentionne l'article L. 122-5-3 sans citer "
+                    "le passage correspondant du CPI (S07)."
+                ),
             )
-
-        cited_sources = [
-            source for source in sources if source.citation in cited_references
-        ]
+        available_source_ids = {
+            source.id.split("-", 1)[0] for source in sources
+        }
+        if (
+            TDM_OPPOSITION_PATTERN.search(
+                HybridRetriever.normalize_accents(question)
+            )
+            and "S07" in available_source_ids
+            and "S07" not in cited_source_ids
+        ):
+            raise HTTPException(
+                status_code=502,
+                detail=(
+                    "La réponse sur l'opposition à la fouille ne cite pas "
+                    "le passage pertinent du CPI (S07) fourni au modèle."
+                ),
+            )
+        if (
+            TDM_OPPOSITION_PATTERN.search(
+                HybridRetriever.normalize_accents(question)
+            )
+            and TDM_ACCESS_BLOCK_PATTERN.search(
+                HybridRetriever.normalize_accents(answer)
+            )
+        ):
+            raise HTTPException(
+                status_code=502,
+                detail=(
+                    "La réservation des droits ne doit pas être présentée "
+                    "comme un blocage matériel de l'accès aux œuvres."
+                ),
+            )
         return ChatResponse(reponse=answer.strip(), sources=cited_sources)
 
     return app

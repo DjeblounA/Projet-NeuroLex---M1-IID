@@ -5,13 +5,16 @@ from evaluate_rag import evaluate_response, load_questions
 
 
 class EvaluateRagTests(unittest.TestCase):
-    def test_loads_ten_validation_questions_with_expected_sources(self):
+    def test_loads_validation_questions_with_expected_sources(self):
         questions = load_questions()
 
-        self.assertEqual(len(questions), 10)
+        self.assertEqual(len(questions), 12)
         self.assertEqual(
             [question["source_id"] for question in questions],
-            ["S01", "S01", "S02", "S03", "S03", "S11", "S12", "S14", "S13", "S19"],
+            [
+                "S01", "S01", "S02", "S03", "S03", "S11",
+                "S12", "S14", "S13", "S19", "S07", "S08",
+            ],
         )
         self.assertTrue(all(question["question"] for question in questions))
 

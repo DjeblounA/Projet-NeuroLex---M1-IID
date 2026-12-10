@@ -71,7 +71,7 @@ def evaluate_response(
 
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(
-        description="Teste le RAG local avec les dix questions de questions.md."
+        description="Teste le RAG local avec les questions de questions.md."
     )
     parser.add_argument("--api-url", default="http://127.0.0.1:8000")
     parser.add_argument("--k", type=int, default=4, choices=range(1, 11))

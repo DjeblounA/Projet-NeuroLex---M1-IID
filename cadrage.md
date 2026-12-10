@@ -31,7 +31,7 @@ Dans quelle mesure le cadre européen et sa mise en œuvre en France encadrent-i
 - Les règles nationales et leur version en vigueur doivent être vérifiées à la date d’utilisation du corpus.
 - Les rapports du CSPLA (S24 et S25) apportent une analyse institutionnelle récente, mais ne sont pas des textes contraignants ni des décisions judiciaires.
 - Le code de pratique européen (S26) est un outil volontaire pour les fournisseurs de modèles d’IA à usage général; il ne détermine pas les droits sur chaque résultat généré.
-- Le Code de la propriété intellectuelle (S07) et l’ordonnance de transposition (S08) restent indisponibles dans l’environnement de collecte. Les questions qui exigent ces textes doivent afficher cette limite.
+- Le corpus contient une sélection d’articles du Code de la propriété intellectuelle (S07), pas le Code intégral, ainsi qu’une transcription partielle de la page de l’ordonnance de transposition de 2021 (S08). Le Code consolidé doit être distingué de l’ordonnance historique et les questions doivent rester dans le périmètre des articles réellement présents.
 
 ## Choix de sources
 
@@ -41,6 +41,8 @@ Priorité aux textes officiels de l’Union, aux textes français publiés sur L
 
 Les liens du registre donnent accès principalement à des pages HTML et, selon l’éditeur, à une version PDF. Le format indiqué est celui de la ressource ou du téléchargement privilégié ; il ne signifie pas que le fichier est déjà stocké localement. Les fichiers bruts devront être déposés sous `data/raw/`, sans modification, après vérification de leur lisibilité et des conditions de réutilisation.
 
-## Limite de collecte à la date du projet
+## Sources françaises ajoutées
 
-Les pages officielles Légifrance prévues pour le Code de la propriété intellectuelle (S07) et l’ordonnance n° 2021-580 (S08) renvoient une erreur HTTP 403 dans l’environnement de collecte. Elles restent signalées comme indisponibles dans `sources.csv` et ne sont pas remplacées par des résumés ou des sources secondaires. En conséquence, les questions de validation portent ici sur les sources effectivement disponibles ; aucune conclusion propre au droit français ne doit être tirée avant l’ajout et la vérification de ces textes.
+S07 est un fichier TXT d’extraits du Code de la propriété intellectuelle, consultés le 10 décembre 2026. Les liens Légifrance associés aux articles sont conservés dans le fichier. Il ne s’agit pas du Code intégral : une réponse doit se limiter aux dispositions effectivement présentes.
+
+S08 est une transcription partielle de la page officielle de l’ordonnance n° 2021-580 du 12 mai 2021. Pour ses articles 1 à 12, le fichier ne contient que les intitulés des modifications, pas leur texte intégral ; les articles 13 à 15 sont présents. Cette source ne permet donc pas de répondre aux questions de fond sur les articles 1 à 12. Le Code consolidé de S07 est à privilégier pour décrire le droit en vigueur. La note relative à la décision du Conseil d’État du 15 novembre 2022 figurant à la fin de S08 doit être distinguée du texte de l’ordonnance.

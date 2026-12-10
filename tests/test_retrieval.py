@@ -92,6 +92,105 @@ class HybridRetrieverTests(unittest.TestCase):
 
         self.assertEqual(result[0].chunk["chunk_id"], "S02-000000")
 
+    def test_code_article_reference_finds_its_direct_provision(self):
+        chunks = [
+            {
+                "chunk_id": "S07-000000",
+                "source_id": "S07",
+                "chunk_index": 0,
+                "titre": "Code de la propriété intellectuelle — sélection d’articles",
+                "texte": (
+                    "Article L122-5-3\n"
+                    "Fouille de textes et de données.\n"
+                ),
+            },
+            {
+                "chunk_id": "S07-000001",
+                "source_id": "S07",
+                "chunk_index": 1,
+                "titre": "Code de la propriété intellectuelle — sélection d’articles",
+                "texte": (
+                    "III.- Des copies ou reproductions numériques d’œuvres "
+                    "peuvent être réalisées en vue de fouilles."
+                ),
+            },
+            {
+                "chunk_id": "S25-000000",
+                "source_id": "S25",
+                "titre": "Rapport institutionnel",
+                "texte": "La fouille de textes et de données concerne le droit d’auteur.",
+            },
+        ]
+        vectors = np.asarray(
+            [[0.0, 1.0], [0.1, 0.9], [1.0, 0.0]],
+            dtype=np.float32,
+        )
+        retriever = HybridRetriever(chunks, vectors)
+
+        direct_indices = retriever._direct_provision_indices(
+            "Selon l’article L. 122-5-3 du Code de la propriété intellectuelle, "
+            "quelles règles s’appliquent à la fouille ?"
+        )
+        self.assertIn(0, direct_indices)
+
+        result = retriever.search(
+            "Selon l’article L. 122-5-3 du Code de la propriété intellectuelle, "
+            "quelles règles s’appliquent à la fouille ?",
+            np.asarray([1.0, 0.0], dtype=np.float32),
+            limit=1,
+        )
+
+        self.assertEqual(result[0].chunk["chunk_id"], "S07-000000")
+
+    def test_code_roman_paragraph_reference_selects_the_requested_provision(self):
+        title = "Code de la propriété intellectuelle — sélection d’articles"
+        chunks = [
+            {
+                "chunk_id": "S07-000000",
+                "source_id": "S07",
+                "chunk_index": 0,
+                "titre": title,
+                "texte": "Article L122-5-3\nI.- Définition de la fouille.",
+            },
+            {
+                "chunk_id": "S07-000001",
+                "source_id": "S07",
+                "chunk_index": 1,
+                "titre": title,
+                "texte": "II.- Fouille à des fins de recherche scientifique.",
+            },
+            {
+                "chunk_id": "S07-000002",
+                "source_id": "S07",
+                "chunk_index": 2,
+                "titre": title,
+                "texte": (
+                    "III.- Des copies peuvent être réalisées sauf si l'auteur "
+                    "s'y est opposé de manière appropriée."
+                ),
+            },
+            {
+                "chunk_id": "S07-000003",
+                "source_id": "S07",
+                "chunk_index": 3,
+                "titre": title,
+                "texte": "Article L122-5-4\nAutre exception.",
+            },
+        ]
+        vectors = np.asarray(
+            [[1.0, 0.0], [1.0, 0.0], [0.0, 1.0], [1.0, 0.0]],
+            dtype=np.float32,
+        )
+        retriever = HybridRetriever(chunks, vectors)
+
+        result = retriever.search(
+            "Que prévoit l'article L. 122-5-3, paragraphe III ?",
+            np.asarray([1.0, 0.0], dtype=np.float32),
+            limit=1,
+        )
+
+        self.assertEqual(result[0].chunk["chunk_id"], "S07-000002")
+
     def test_article_heading_near_chunk_end_anchors_to_following_text(self):
         chunks = [
             {
@@ -101,7 +200,7 @@ class HybridRetrieverTests(unittest.TestCase):
                 "titre": "Règlement (UE) 2024/1689",
                 "texte": (
                     "Ancien contenu sur la désignation. " * 12
-                    + "Article 53 Obligations des fournisseurs de modèles d’IA."
+                    + "\nArticle 53 Obligations des fournisseurs de modèles d’IA."
                 ),
             },
             {

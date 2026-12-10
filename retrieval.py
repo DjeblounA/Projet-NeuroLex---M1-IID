@@ -14,16 +14,37 @@ LEGAL_ACT_PATTERN = re.compile(
     r"(\d{4})\s*/\s*(\d+)(?:\s*/\s*(ce|ue))?\b",
     re.IGNORECASE,
 )
-ARTICLE_PATTERN = re.compile(r"\barticle\s+(\d+)\b", re.IGNORECASE)
-PARAGRAPH_PATTERN = re.compile(r"\bparagraphe\s+(\d+)\b", re.IGNORECASE)
+ARTICLE_PATTERN = re.compile(
+    r"\barticle\s+((?:[lrda]\.?\s*)?\d+(?:-\d+)*)\b",
+    re.IGNORECASE,
+)
+PARAGRAPH_PATTERN = re.compile(
+    r"\bparagraphe\s+([ivxlcdm]+|\d+)\b",
+    re.IGNORECASE,
+)
 POINT_PATTERN = re.compile(r"\bpoint\s+([a-z])\b", re.IGNORECASE)
 ARTICLE_HEADING_PATTERN = re.compile(
     r"\b(?:Article|ARTICLE)\s+(\d+)\.?\s+"
     r"(?!de\b|du\b|des\b|paragraphe\b|sous\b|qui\b|que\b|dans\b|,)"
     r"[A-ZÀ-ÖØ-Þ]"
 )
+CODE_ARTICLE_HEADING_PATTERN = re.compile(
+    r"(?m)(?:^|[\r\n])\s*(?:Article|ARTICLE)\s+"
+    r"([LRDA]\.?\s*\d+(?:-\d+)*)\.?\s+"
+    r"(?!de\b|du\b|des\b|paragraphe\b|sous\b|qui\b|que\b|dans\b|,)"
+    r"[A-ZÀ-ÖØ-Þ]",
+    re.IGNORECASE,
+)
+ARTICLE_HEADING_PATTERNS = (
+    ARTICLE_HEADING_PATTERN,
+    CODE_ARTICLE_HEADING_PATTERN,
+)
 RECIPROCAL_RANK_CONSTANT = 60
 HEADING_PREFIX_MIN_LENGTH = 150
+
+
+def normalize_article_reference(reference: str) -> str:
+    return re.sub(r"[.\s]", "", reference).upper()
 
 
 @dataclass(frozen=True)
@@ -33,6 +54,7 @@ class RankedPassage:
     lexical_score: float
     hybrid_score: float
     contextual: bool = False
+    direct_match: bool = False
 
 
 class HybridRetriever:
@@ -131,8 +153,14 @@ class HybridRetriever:
             legal_acts.append(
                 (name.casefold(), authority.casefold(), f"{year}{number}")
             )
-        article_numbers = set(ARTICLE_PATTERN.findall(question))
-        if not legal_acts or not article_numbers:
+        article_numbers = {
+            normalize_article_reference(reference)
+            for reference in ARTICLE_PATTERN.findall(question)
+        }
+        code_article_numbers = {
+            reference for reference in article_numbers if reference[0].isalpha()
+        }
+        if not article_numbers or (not legal_acts and not code_article_numbers):
             return set()
         paragraph_matches = PARAGRAPH_PATTERN.findall(question)
         point_matches = POINT_PATTERN.findall(question)
@@ -150,15 +178,31 @@ class HybridRetriever:
                 and (not authority or authority in title)
                 for name, authority, year_and_number in legal_acts
             )
-            if not title_matches_act:
+            title_matches_code = (
+                bool(code_article_numbers)
+                and "propriete" in title
+                and "intellectuelle" in title
+            )
+            if not title_matches_act and not title_matches_code:
                 continue
             text = str(chunk.get("texte", ""))
             heading_matches = [
                 match
-                for match in ARTICLE_HEADING_PATTERN.finditer(text)
-                if match.group(1) in article_numbers
+                for pattern in ARTICLE_HEADING_PATTERNS
+                if (
+                    (pattern is ARTICLE_HEADING_PATTERN and title_matches_act)
+                    or (
+                        pattern is CODE_ARTICLE_HEADING_PATTERN
+                        and title_matches_code
+                    )
+                )
+                for match in pattern.finditer(text)
+                if normalize_article_reference(match.group(1)) in article_numbers
             ]
-            headings = {match.group(1) for match in heading_matches}
+            headings = {
+                normalize_article_reference(match.group(1))
+                for match in heading_matches
+            }
             if headings:
                 heading_indices.append(
                     (index, headings, heading_matches[0].start())
@@ -182,7 +226,9 @@ class HybridRetriever:
                 if offset:
                     text = str(self.chunks[index].get("texte", ""))
                     following_headings = set(
-                        ARTICLE_HEADING_PATTERN.findall(text)
+                        normalize_article_reference(reference)
+                        for pattern in ARTICLE_HEADING_PATTERNS
+                        for reference in pattern.findall(text)
                     )
                     if following_headings - headings:
                         break
@@ -214,7 +260,9 @@ class HybridRetriever:
                             self.chunks[following_index].get("texte", "")
                         )
                         following_headings = set(
-                            ARTICLE_HEADING_PATTERN.findall(following_text)
+                            normalize_article_reference(reference)
+                            for pattern in ARTICLE_HEADING_PATTERNS
+                            for reference in pattern.findall(following_text)
                         )
                         if not following_headings - headings:
                             anchor_index = following_index
@@ -228,7 +276,10 @@ class HybridRetriever:
         point_reference: str | None,
     ) -> int | None:
         paragraph_pattern = (
-            re.compile(rf"(?<!\w){re.escape(paragraph_reference)}\.\s")
+            re.compile(
+                rf"(?m)(?:^|\n)\s*{re.escape(paragraph_reference)}\s*[.)-]+\s*",
+                re.IGNORECASE,
+            )
             if paragraph_reference
             else None
         )
@@ -294,7 +345,8 @@ class HybridRetriever:
                     reciprocal_scores.get(passage_index, 0.0)
                     + 1.0 / (RECIPROCAL_RANK_CONSTANT + rank)
                 )
-        for index in self._direct_provision_indices(question):
+        direct_indices = self._direct_provision_indices(question)
+        for index in direct_indices:
             reciprocal_scores[index] = (
                 reciprocal_scores.get(index, 0.0)
                 + 3.0 / (RECIPROCAL_RANK_CONSTANT + 1)
@@ -315,6 +367,7 @@ class HybridRetriever:
                 similarity=float(similarities[index]),
                 lexical_score=float(lexical_scores[index]),
                 hybrid_score=reciprocal_scores[index],
+                direct_match=index in direct_indices,
             )
             for index in ranked_indices
         ]
@@ -330,7 +383,10 @@ class HybridRetriever:
         expanded = list(passages)
         included_ids = {passage.chunk["chunk_id"] for passage in passages}
         similarities, lexical_scores = self._score(question, query_vector)
-        requested_articles = set(ARTICLE_PATTERN.findall(question))
+        requested_articles = {
+            normalize_article_reference(reference)
+            for reference in ARTICLE_PATTERN.findall(question)
+        }
         if max_neighbors is None:
             max_neighbors = 6 if requested_articles else 2
 
@@ -349,8 +405,10 @@ class HybridRetriever:
                 neighbor_text = str(neighbor.get("texte", ""))
                 other_article_matches = [
                     match
-                    for match in ARTICLE_HEADING_PATTERN.finditer(neighbor_text)
-                    if match.group(1) not in requested_articles
+                    for pattern in ARTICLE_HEADING_PATTERNS
+                    for match in pattern.finditer(neighbor_text)
+                    if normalize_article_reference(match.group(1))
+                    not in requested_articles
                 ]
                 if requested_articles and other_article_matches:
                     boundary = other_article_matches[0].start()

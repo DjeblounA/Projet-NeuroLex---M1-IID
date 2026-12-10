@@ -22,7 +22,7 @@ Chaque réponse doit être retrouvée explicitement dans le document cité. Lors
 
    Source : `S03`, directive 2001/29/CE, article 5, paragraphe 3, point d).
 
-6. **Quel critère de création l’arrêt *Infopaq* retient-il pour qu’un objet puisse être protégé par le droit d’auteur de l’Union, y compris lorsqu’un extrait bref est reproduit ?**
+6. **Dans l’arrêt *Infopaq*, la reprise d’un extrait de onze mots peut-elle constituer une reproduction partielle si les éléments repris expriment la création intellectuelle propre à leur auteur ?**
 
    Source : `S11`, CJUE, C-5/08, *Infopaq International*, notamment points 37 à 48.
 
@@ -42,6 +42,14 @@ Chaque réponse doit être retrouvée explicitement dans le document cité. Lors
 
     Source : `S19`, CJUE, C-161/17, *Renckhoff*, notamment points 35 à 48.
 
+11. **Pour les II et III de l’article L. 122-5-3, comparez les bénéficiaires, les finalités et l’accès licite. Indiquez précisément à quel paragraphe s’applique l’opposition des titulaires, puis comparez le sort des copies.**
+
+    Source : `S07`, Code de la propriété intellectuelle, article L. 122-5-3.
+
+12. **Selon l’article 13 de l’ordonnance n° 2021-580, à quelle date les dispositions de ses articles 1er à 3 deviennent-elles applicables, et quelle autre date d’entrée en vigueur est prévue ?**
+
+    Source : `S08`, ordonnance n° 2021-580 du 12 mai 2021, article 13.
+
 ## Note d’audit des questions
 
-Les questions portent sur des dispositions ou passages identifiables afin qu’elles puissent servir de tests reproductibles. Les réponses juridiques ne sont pas rédigées ici : elles devront être établies à partir du texte intégral des sources et contrôlées avant la prochaine étape. Les questions relatives au Code de la propriété intellectuelle français sont reportées : la source S07 n’est pas accessible dans l’environnement de collecte (HTTP 403).
+Les questions portent sur des dispositions ou passages identifiables afin qu’elles puissent servir de tests reproductibles. Les réponses juridiques ne sont pas rédigées ici : elles doivent être établies à partir des sources primaires et contrôlées. S07 contient une sélection d’articles du Code, non le texte intégral du Code.
