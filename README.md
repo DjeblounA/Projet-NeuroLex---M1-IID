@@ -85,6 +85,19 @@ streamlit run app.py
 
 L’application est disponible sur `http://localhost:8501`. La documentation interactive de l’API se trouve sur `http://127.0.0.1:8000/docs`.
 
+## Utilisation
+
+Après avoir démarré Ollama, l’API et Streamlit selon les étapes d’installation :
+
+1. Ouvrez `http://localhost:8501` dans votre navigateur.
+2. Dans l’onglet **Conversation**, posez une question sur le droit d’auteur et l’IA générative dans le cadre français ou européen, notamment pour les arts visuels et la musique.
+3. Dans la barre latérale, réglez **Passages à fournir (k)** pour choisir le nombre de passages principaux recherchés (de 1 à 10; la valeur par défaut est 4). Le système peut aussi ajouter des passages voisins pour compléter le contexte.
+4. Consultez la réponse, puis ouvrez **Sources** pour vérifier les références et les extraits associés. Lorsqu’une pagination est disponible, elle est également affichée.
+5. Utilisez **Nouvelle conversation** pour démarrer un nouvel échange, ou choisissez une conversation enregistrée dans l’historique. Celui-ci est conservé localement.
+6. Ouvrez l’onglet **Analyse** pour explorer les formats des documents, les termes fréquents et la longueur des passages du corpus.
+
+Si le corpus ne contient pas de passage suffisamment pertinent ou si la question est reconnue comme hors périmètre, l’application peut répondre qu’elle ne sait pas d’après les documents.
+
 ## API
 
 | Méthode et route | Fonction |
